@@ -2,6 +2,54 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { classAPI, bookingAPI, reviewAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { loadStripe } from '@stripe/stripe-js';
+import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
+
+const stripePromise = loadStripe(process.env.REACT_APP_STRIPE_PUBLIC_KEY || 'pk_test_dummy');
+
+const CheckoutForm = ({ bookingId, onSuccess }) => {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [error, setError] = useState('');
+  const [processing, setProcessing] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!stripe || !elements) return;
+
+    setProcessing(true);
+    const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
+      elements,
+      redirect: 'if_required',
+    });
+
+    if (stripeError) {
+      setError(stripeError.message);
+      setProcessing(false);
+    } else if (paymentIntent && paymentIntent.status === 'succeeded') {
+      try {
+        await bookingAPI.confirmPayment({
+          paymentIntentId: paymentIntent.id,
+          bookingId: bookingId
+        });
+        onSuccess();
+      } catch (err) {
+        setError('Failed to confirm payment with the server.');
+        setProcessing(false);
+      }
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} style={styles.paymentForm}>
+      <PaymentElement />
+      {error && <div style={{ color: 'red', marginTop: '10px' }}>{error}</div>}
+      <button disabled={!stripe || processing} style={styles.payButton}>
+        {processing ? 'Processing...' : 'Pay Now'}
+      </button>
+    </form>
+  );
+};
 
 const ClassDetail = () => {
   const { id } = useParams();
@@ -13,8 +61,8 @@ const ClassDetail = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [bookingLoading, setBookingLoading] = useState(false);
-  const [showReviewForm, setShowReviewForm] = useState(false);
-  const [reviewData, setReviewData] = useState({ rating: 5, comment: '' });
+  const [clientSecret, setClientSecret] = useState('');
+  const [pendingBookingId, setPendingBookingId] = useState(null);
 
   // ✅ FIXED using useCallback
   const fetchClassDetails = useCallback(async () => {
@@ -43,14 +91,19 @@ const ClassDetail = () => {
     fetchClassDetails();
   }, [fetchClassDetails]);
 
-  const handleBooking = async () => {
+  const handleBookingInit = async () => {
     try {
       setBookingLoading(true);
-
-      await bookingAPI.createBooking({ classId: id });
-
-      alert('Booking created successfully! Payment confirmed.');
-      navigate('/my-bookings');
+      const response = await bookingAPI.createBooking({ classId: id });
+      
+      if (response.data.clientSecret === 'dummy_secret_mode') {
+        await bookingAPI.confirmPayment({ paymentIntentId: 'dummy_success_id', bookingId: response.data.booking._id });
+        alert('Booking created successfully! Dummy payment confirmed.');
+        navigate('/my-bookings');
+      } else {
+        setClientSecret(response.data.clientSecret);
+        setPendingBookingId(response.data.booking._id);
+      }
     } catch (err) {
       const msg = err.response?.data?.message || 'Booking failed';
       setError(msg);
@@ -60,24 +113,9 @@ const ClassDetail = () => {
     }
   };
 
-  const handleReviewSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await reviewAPI.addReview({
-        trainerId: fitnessClass.trainer._id,
-        classId: id,
-        rating: reviewData.rating,
-        comment: reviewData.comment,
-      });
-
-      alert('Review submitted successfully!');
-      setReviewData({ rating: 5, comment: '' });
-      setShowReviewForm(false);
-
-      fetchClassDetails(); // refresh
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to submit review');
-    }
+  const handlePaymentSuccess = () => {
+    alert('Payment successful! Booking confirmed.');
+    navigate('/my-bookings');
   };
 
   if (loading) return <div style={styles.container}>Loading...</div>;
@@ -150,70 +188,29 @@ const ClassDetail = () => {
           </div>
         </div>
 
-        {user && spotsAvailable > 0 && (
+        {user && spotsAvailable > 0 && !clientSecret && (
           <button
-            onClick={handleBooking}
+            onClick={handleBookingInit}
             disabled={bookingLoading}
             style={styles.bookButton}
           >
-            {bookingLoading ? 'Booking...' : 'Book Class'}
+            {bookingLoading ? 'Initializing...' : 'Book Class'}
           </button>
+        )}
+
+        {clientSecret && (
+          <div style={styles.paymentSection}>
+            <h3>Complete Payment</h3>
+            <Elements stripe={stripePromise} options={{ clientSecret }}>
+              <CheckoutForm bookingId={pendingBookingId} onSuccess={handlePaymentSuccess} />
+            </Elements>
+          </div>
         )}
       </div>
 
       {/* Reviews */}
       <div style={styles.reviewsSection}>
         <h2 style={styles.reviewsTitle}>Reviews from Clients</h2>
-
-        {user?.role === 'user' && (
-          <button
-            onClick={() => setShowReviewForm(!showReviewForm)}
-            style={styles.reviewButton}
-          >
-            {showReviewForm ? 'Cancel' : 'Leave a Review'}
-          </button>
-        )}
-
-        {showReviewForm && (
-          <form onSubmit={handleReviewSubmit} style={styles.reviewForm}>
-            <div style={styles.formGroup}>
-              <label>Rating:</label>
-              <select
-                value={reviewData.rating}
-                onChange={(e) =>
-                  setReviewData({
-                    ...reviewData,
-                    rating: Number(e.target.value),
-                  })
-                }
-                style={styles.input}
-              >
-                {[1, 2, 3, 4, 5].map((num) => (
-                  <option key={num}>{num} Stars</option>
-                ))}
-              </select>
-            </div>
-
-            <div style={styles.formGroup}>
-              <label>Comment:</label>
-              <textarea
-                value={reviewData.comment}
-                onChange={(e) =>
-                  setReviewData({
-                    ...reviewData,
-                    comment: e.target.value,
-                  })
-                }
-                required
-                style={styles.textarea}
-              />
-            </div>
-
-            <button type="submit" style={styles.submitButton}>
-              Submit Review
-            </button>
-          </form>
-        )}
 
         <div style={styles.reviewsList}>
           {reviews.length > 0 ? (
@@ -328,6 +325,29 @@ const styles = {
   trainerResponse: {
     background: '#eee',
     padding: '0.5rem',
+  },
+  paymentSection: {
+    marginTop: '2rem',
+    padding: '1.5rem',
+    border: '1px solid #ddd',
+    borderRadius: '8px',
+    backgroundColor: '#fafafa',
+  },
+  paymentForm: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '1rem',
+    marginTop: '1rem',
+  },
+  payButton: {
+    padding: '1rem',
+    background: '#2196F3',
+    color: '#fff',
+    border: 'none',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '1rem',
+    fontWeight: 'bold',
   },
 };
 

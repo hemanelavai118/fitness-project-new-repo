@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { classAPI } from '../services/api';
+import { classAPI, bookingAPI } from '../services/api';
 
 const MyClasses = () => {
   const [classes, setClasses] = useState([]);
@@ -19,6 +19,7 @@ const MyClasses = () => {
     imageUrl: '',
   });
   const [message, setMessage] = useState('');
+  const [trainerBookings, setTrainerBookings] = useState([]);
 
   const fetchClasses = useCallback(async () => {
     try {
@@ -32,9 +33,30 @@ const MyClasses = () => {
     }
   }, []);
 
+  const fetchTrainerBookings = useCallback(async () => {
+    try {
+      const response = await bookingAPI.getTrainerBookings();
+      setTrainerBookings(response.data);
+    } catch (err) {
+      console.error('Failed to fetch trainer bookings:', err.message);
+    }
+  }, []);
+
   useEffect(() => {
     fetchClasses();
-  }, [fetchClasses]);
+    fetchTrainerBookings();
+  }, [fetchClasses, fetchTrainerBookings]);
+
+  const handleCancelBooking = async (bookingId) => {
+    if (!window.confirm('Are you sure you want to cancel this booking?')) return;
+    try {
+      await bookingAPI.cancelBooking(bookingId);
+      alert('Booking cancelled successfully');
+      fetchTrainerBookings();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to cancel booking');
+    }
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -229,8 +251,67 @@ const MyClasses = () => {
           <p>No classes created yet. Create your first class above!</p>
         )}
       </div>
+
+      {/* My Class Bookings */}
+      <div style={styles.classesSection}>
+        <h2 style={styles.sectionTitle}>Bookings for My Classes</h2>
+        {trainerBookings.length > 0 ? (
+          <div style={styles.bookingsList}>
+            {trainerBookings.map(booking => (
+              <div key={booking._id} style={styles.bookingCard}>
+                <h3 style={styles.bookingTitle}>{booking.class?.title}</h3>
+                <div style={styles.bookingContent}>
+                  <div style={styles.infoRow}>
+                    <span style={styles.label}>User:</span>
+                    <span style={styles.value}>{booking.user?.name} ({booking.user?.email})</span>
+                  </div>
+                  <div style={styles.infoRow}>
+                    <span style={styles.label}>Date:</span>
+                    <span style={styles.value}>{new Date(booking.class?.scheduleDate).toLocaleDateString()}</span>
+                  </div>
+                  <div style={styles.infoRow}>
+                    <span style={styles.label}>Time:</span>
+                    <span style={styles.value}>{booking.class?.startTime} - {booking.class?.endTime}</span>
+                  </div>
+                  <div style={styles.infoRow}>
+                    <span style={styles.label}>Status:</span>
+                    <span style={getStatusStyle(booking.status)}>{booking.status}</span>
+                  </div>
+                  {booking.status !== 'cancelled' && (
+                    <button 
+                      onClick={() => handleCancelBooking(booking._id)}
+                      style={styles.cancelBookingButton}
+                    >
+                      Cancel Booking
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p>No bookings yet for your classes.</p>
+        )}
+      </div>
     </div>
   );
+};
+
+const getStatusStyle = (status) => {
+  const colors = {
+    reserved: '#FFC107',
+    completed: '#4CAF50',
+    cancelled: '#f44336',
+  };
+  return {
+    display: 'inline-block',
+    backgroundColor: colors[status] || '#999',
+    color: '#fff',
+    padding: '0.25rem 0.75rem',
+    borderRadius: '4px',
+    fontSize: '0.85rem',
+    fontWeight: 'bold',
+  };
 };
 
 const styles = {
@@ -420,6 +501,17 @@ const styles = {
   },
   bookingContent: {
     marginTop: '1rem',
+  },
+  cancelBookingButton: {
+    backgroundColor: '#f44336',
+    color: '#fff',
+    padding: '0.5rem 1rem',
+    border: 'none',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    marginTop: '1rem',
+    width: '100%',
+    fontWeight: 'bold',
   },
 };
 

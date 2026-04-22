@@ -57,6 +57,8 @@ export const bookingAPI = {
   confirmPayment: (paymentData) => api.post('/bookings/confirm-payment', paymentData),
   getMyBookings: () => api.get('/bookings/my-bookings'),
   getTrainerBookings: () => api.get('/bookings/trainer-bookings'),
+  cancelBooking: (bookingId) => api.patch(`/bookings/${bookingId}/cancel`),
+  rescheduleBooking: (bookingId, newClassId) => api.patch(`/bookings/${bookingId}/reschedule`, { newClassId }),
 };
 
 // ============ REVIEW ENDPOINTS ============

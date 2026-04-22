@@ -22,25 +22,25 @@ const createBooking = async (req, res) => {
       class: classId,
       trainer: fitnessClass.trainer,
       status: 'reserved',
-      paymentStatus: 'paid'
+      paymentStatus: 'pending'
     });
 
-    // Add user to class enrolledUsers
-    if (!fitnessClass.enrolledUsers.includes(req.user._id)) {
-      fitnessClass.enrolledUsers.push(req.user._id);
-      await fitnessClass.save();
+    let clientSecret = null;
+    if (process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith('sk_')) {
+      const paymentIntent = await stripe.paymentIntents.create({
+        amount: Math.round(fitnessClass.price * 100),
+        currency: 'usd',
+        metadata: { bookingId: booking._id.toString() }
+      });
+      clientSecret = paymentIntent.client_secret;
+    } else {
+      clientSecret = 'dummy_secret_mode';
     }
-
-    // Send booking confirmation email
-    await sendEmail({
-      email: req.user.email,
-      subject: 'Booking Confirmation',
-      message: `Your booking for ${fitnessClass.title} is confirmed.`
-    });
 
     res.status(201).json({
       booking,
-      message: 'Booking successful! Payment completed.'
+      clientSecret,
+      message: 'Booking initialized. Please complete payment.'
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -52,10 +52,19 @@ const confirmPayment = async (req, res) => {
   try {
     const { paymentIntentId, bookingId } = req.body;
     
-    // In production, this should ideally be handled via Stripe Webhooks
-    const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    let isSuccess = false;
+
+    if (paymentIntentId === 'dummy_success_id') {
+      isSuccess = true;
+    } else {
+      // In production, this should ideally be handled via Stripe Webhooks
+      const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+      if (paymentIntent.status === 'succeeded') {
+        isSuccess = true;
+      }
+    }
     
-    if (paymentIntent.status === 'succeeded') {
+    if (isSuccess) {
       const booking = await Booking.findById(bookingId).populate('class').populate('trainer');
       if (!booking) return res.status(404).json({ message: 'Booking not found' });
 
@@ -117,4 +126,92 @@ const updatePendingBookings = async (req, res) => {
   }
 };
 
-module.exports = { createBooking, confirmPayment, getMyBookings, getTrainerBookings, updatePendingBookings };
+// Cancel Booking
+const cancelBooking = async (req, res) => {
+  try {
+    const { bookingId } = req.params;
+    const booking = await Booking.findById(bookingId).populate('class');
+    
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    
+    if (booking.user.toString() !== req.user._id.toString() && req.user.role !== 'trainer') {
+      return res.status(401).json({ message: 'Not authorized' });
+    }
+
+    if (booking.status === 'cancelled') {
+      return res.status(400).json({ message: 'Booking already cancelled' });
+    }
+
+    booking.status = 'cancelled';
+    await booking.save();
+
+    // Remove user from class enrolledUsers
+    const fitnessClass = await Class.findById(booking.class._id);
+    if (fitnessClass) {
+      fitnessClass.enrolledUsers = fitnessClass.enrolledUsers.filter(userId => userId.toString() !== booking.user.toString());
+      await fitnessClass.save();
+    }
+
+    // Send cancellation email
+    await sendEmail({
+      email: req.user.email,
+      subject: 'Booking Cancellation',
+      message: `Your booking for ${fitnessClass?.title || 'a class'} has been cancelled.`
+    });
+
+    res.json({ message: 'Booking cancelled successfully', booking });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Reschedule Booking
+const rescheduleBooking = async (req, res) => {
+  try {
+    const { bookingId } = req.params;
+    const { newClassId } = req.body;
+    
+    const booking = await Booking.findById(bookingId).populate('class');
+    if (!booking) return res.status(404).json({ message: 'Booking not found' });
+    
+    if (booking.user.toString() !== req.user._id.toString()) {
+      return res.status(401).json({ message: 'Not authorized' });
+    }
+
+    const oldClass = await Class.findById(booking.class._id);
+    const newClass = await Class.findById(newClassId);
+    
+    if (!newClass) return res.status(404).json({ message: 'New class not found' });
+    if (newClass.enrolledUsers.length >= newClass.capacity) {
+      return res.status(400).json({ message: 'New class is full' });
+    }
+
+    // Remove from old class
+    if (oldClass) {
+      oldClass.enrolledUsers = oldClass.enrolledUsers.filter(userId => userId.toString() !== booking.user.toString());
+      await oldClass.save();
+    }
+
+    // Add to new class
+    if (!newClass.enrolledUsers.includes(req.user._id)) {
+      newClass.enrolledUsers.push(req.user._id);
+      await newClass.save();
+    }
+
+    booking.class = newClassId;
+    booking.trainer = newClass.trainer;
+    await booking.save();
+
+    await sendEmail({
+      email: req.user.email,
+      subject: 'Booking Rescheduled',
+      message: `Your booking has been rescheduled to ${newClass.title}.`
+    });
+
+    res.json({ message: 'Booking rescheduled successfully', booking });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+module.exports = { createBooking, confirmPayment, getMyBookings, getTrainerBookings, updatePendingBookings, cancelBooking, rescheduleBooking };
